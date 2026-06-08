@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TWAK-AGENT Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1><span>TWAK</span> AGENT v1.0</h1>
+      <div class="header-meta">
+        <span>Strategy: <strong id="strategy-name">{{ strategy.get("name", "N/A") }}</strong></span>
+        <span>Type: <strong>{{ strategy.get("type", "N/A") }}</strong></span>
+        <span id="cycle-status">Idle</span>
+      </div>
+    </header>
+
+    <!-- Portfolio Stats -->
+    <div class="grid grid-4">
+      <div class="card">
+        <div class="card-title">Portfolio Value</div>
+        <div class="card-value">${{ "%.0f"|format(portfolio.total_usd) if portfolio else "10,000" }}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">USDT Balance</div>
+        <div class="card-value">${{ "%.0f"|format(portfolio.usdt_balance) if portfolio else "10,000" }}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Invested</div>
+        <div class="card-value">{{ "%.1f"|format(portfolio.invested_pct) if portfolio else "0" }}%</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Positions</div>
+        <div class="card-value">{{ portfolio.positions|length if portfolio else "0" }}</div>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="grid grid-2" style="margin-bottom: 16px;">
+      <div class="card">
+        <div class="card-title">Agent Controls</div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px;">
+          <button class="btn btn-primary" onclick="runCycle()">Run Cycle</button>
+          <button class="btn btn-primary" id="toggle-btn" onclick="toggleCycle()">Start Auto</button>
+          <select class="strategy-select" id="strategy-select" onchange="switchStrategy()">
+            <option value="dca_sentiment">DCA + Sentiment</option>
+            <option value="perp_rotation">Perp Rotation</option>
+            <option value="copy_trader">Copy-Trader</option>
+          </select>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Configuration</div>
+        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
+          <div>Max Trade: <strong>${{ app_config.get("max_trade_usd", 1000) }}</strong></div>
+          <div>Max Exposure: <strong>{{ app_config.get("max_exposure_pct", 60) }}%</strong></div>
+          <div>Slippage: <strong>{{ app_config.get("slippage_bps", 50) }} bps</strong></div>
+          <div>Interval: <strong>{{ app_config.get("interval_min", 30) }} min</strong></div>
+        </div>
+      </div>
+    </div>
+
+    {% if last_decision %}
+    <!-- Last Decision -->
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-title">Last Decision</div>
+        <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
+          <span class="badge badge-{{ last_decision.decision.lower() }}">{{ last_decision.decision }}</span>
+          <span class="mono">Confidence: {{ last_decision.confidence }}%</span>
+          <span class="mono" style="color: var(--text-muted);">Cycle: {{ last_decision.cycle_id[:10] }}...</span>
+        </div>
+        {% if last_decision.trade and last_decision.trade.amount_usd > 0 %}
+        <div style="margin-top: 8px;">
+          <span class="mono">{{ last_decision.trade.from_token }} -> {{ last_decision.trade.to_token }}</span>
+          <span class="mono" style="color: var(--text-accent); margin-left: 8px;">${{ "%.0f"|format(last_decision.trade.amount_usd) }}</span>
+        </div>
+        {% endif %}
+        <div class="cot-section" style="margin-top: 8px;" onclick="toggleCot(this)">
+          <span style="font-size: 11px; color: var(--text-muted); cursor: pointer;">Show reasoning &#9660;</span>
+          <div class="decision-json" style="display: none; margin-top: 8px;">{{ last_decision.cot_reasoning }}</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Risk Check</div>
+        <div class="mono" style="margin-top: 8px;">
+          <div>Status: <strong class="text-{% if last_decision.risk_check.status == 'PASS' %}success{% else %}danger{% endif %}">{{ last_decision.risk_check.status }}</strong></div>
+          <div>Size OK: {{ last_decision.risk_check.size_ok }}</div>
+          <div>Exposure OK: {{ last_decision.risk_check.exposure_ok }}</div>
+          <div>Drawdown OK: {{ last_decision.risk_check.drawdown_ok }}</div>
+          <div>Liquidity OK: {{ last_decision.risk_check.liquidity_ok }}</div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- Decision History -->
+    <div class="card" style="margin-top: 16px;">
+      <div class="card-title">Decision Log (last 20)</div>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Cycle ID</th>
+              <th>Decision</th>
+              <th>Confidence</th>
+              <th>Trade</th>
+              <th>Amount</th>
+              <th>Risk</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for d in decisions %}
+            <tr>
+              <td class="mono">{{ d.cycle_id[:12] if d.cycle_id else "..." }}...</td>
+              <td><span class="badge badge-{{ d.decision.lower() }}">{{ d.decision }}</span></td>
+              <td class="mono">{{ d.confidence }}%</td>
+              <td class="mono">{{ d.trade.from_token if d.trade else "-" }} &rarr; {{ d.trade.to_token if d.trade else "-" }}</td>
+              <td class="mono">{% if d.trade and d.trade.amount_usd > 0 %}${{ "%.0f"|format(d.trade.amount_usd) }}{% else %}-{% endif %}</td>
+              <td class="mono">{{ d.risk_check.status if d.risk_check else "SKIP" }}</td>
+            </tr>
+            {% endfor %}
+            {% if not decisions %}
+            <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 24px;">No decisions yet. Run a cycle to start.</td></tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer>TWAK-AGENT v1.0 | Autonomous On-Chain Trading Agent | Binance Smart Chain</footer>
+  </div>
+
+  <script>
+    function toggleCot(el) {
+      const block = el.querySelector('.decision-json');
+      block.style.display = block.style.display === 'none' ? 'block' : 'none';
+    }
+
+    async function runCycle() {
+      const btn = event.target;
+      btn.textContent = 'Running...';
+      btn.disabled = true;
+      try {
+        const resp = await fetch('/api/cycle', { method: 'POST' });
+        const data = await resp.json();
+        location.reload();
+      } catch(e) {
+        alert('Error: ' + e.message);
+        btn.textContent = 'Run Cycle';
+        btn.disabled = false;
+      }
+    }
+
+    let autoRunning = false;
+    async function toggleCycle() {
+      const btn = document.getElementById('toggle-btn');
+      try {
+        const resp = await fetch('/api/cycle/toggle', { method: 'POST' });
+        const data = await resp.json();
+        autoRunning = data.running;
+        btn.textContent = autoRunning ? 'Stop Auto' : 'Start Auto';
+        btn.className = autoRunning ? 'btn btn-danger' : 'btn btn-primary';
+        document.getElementById('cycle-status').textContent = autoRunning ? 'Auto-running' : 'Idle';
+      } catch(e) {
+        alert('Error: ' + e.message);
+      }
+    }
+
+    async function switchStrategy() {
+      const select = document.getElementById('strategy-select');
+      try {
+        const resp = await fetch('/api/strategy/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'strategy_id=' + select.value,
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+          document.getElementById('strategy-name').textContent = data.strategy;
+        }
+      } catch(e) {
+        alert('Error: ' + e.message);
+      }
+    }
+  </script>
+</body>
+</html>
